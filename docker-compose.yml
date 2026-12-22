@@ -1,6 +1,13 @@
 version: '3.8'
 
 services:
+  mongodb:
+    image: mongo:7
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+
   backend:
     build:
       context: ./backend
@@ -9,11 +16,13 @@ services:
       - "8000:8000"
     volumes:
       - ./backend:/app
-      - db-data:/app/data
     env_file:
       - .env
     environment:
-      - DATABASE_URL=sqlite:////app/data/memshield.db
+      - MONGODB_URI=mongodb://mongodb:27017/
+      - MONGODB_DB_NAME=memshield_upi
+    depends_on:
+      - mongodb
 
   web:
     build:
@@ -28,4 +37,4 @@ services:
       - backend
 
 volumes:
-  db-data:
+  mongo-data:

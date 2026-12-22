@@ -1,120 +1,152 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.orm import Session
-from datetime import datetime, timezone
-from typing import Optional
+from typing import Any, Dict
 
-from app.db.session import get_db
-from app.models.models import User, Setting
-from app.schemas.db_schemas import UserCreate, UserResponse, Token, UserLogin
-from app.core.security import get_password_hash, verify_password, create_access_token
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import ValidationError
+from pymongo.errors import DuplicateKeyError, PyMongoError
+
 from app.api.deps import get_current_user
+from app.core.security import create_access_token, get_password_hash, verify_password
+from app.db.mongodb import get_database, serialize_doc, utc_now
+from app.models.documents import SettingDocument, UserDocument
+from app.schemas.db_schemas import Token, UserCreate, UserLogin, UserResponse
 
 router = APIRouter()
 
+
+def _public_user(doc: Dict[str, Any]) -> Dict[str, Any]:
+    clean = serialize_doc(doc) or {}
+    clean.pop("password_hash", None)
+    return clean
+
+
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
-def register(user_in: UserCreate, db: Session = Depends(get_db)):
-    # Check if user already exists
-    existing = db.query(User).filter(User.email == user_in.email).first()
+async def register(
+    user_in: UserCreate,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+):
+    email_normalized = str(user_in.email).strip().lower()
+    existing = await db.users.find_one({"email": email_normalized})
     if existing:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email already registered"
+            detail="Email already registered",
         )
-    
-    # Hash password and create user
-    hashed_pwd = get_password_hash(user_in.password)
-    user = User(
-        name=user_in.name,
-        email=user_in.email,
-        password_hash=hashed_pwd,
-        role="USER" # first user could be admin or we can check organizational flags later
-    )
-    db.add(user)
-    db.flush() # get user.id
 
-    # Create default settings record as per Section 51
-    settings = Setting(
-        user_id=user.id,
+    now = utc_now()
+    user_doc = UserDocument(
+        name=user_in.name.strip(),
+        email=email_normalized,
+        password_hash=get_password_hash(user_in.password),
+        role="USER",
+        created_at=now,
+        updated_at=now,
+    ).model_dump()
+
+    settings_doc = SettingDocument(
+        user_id=user_doc["id"],
         protection_enabled=True,
         detection_mode="standard",
         processing_mode="realtime",
-        notification_enabled=True
-    )
-    db.add(settings)
-    db.commit()
-    db.refresh(user)
+        notification_enabled=True,
+        created_at=now,
+        updated_at=now,
+    ).model_dump()
 
-    # Issue access token
-    access_token = create_access_token(subject=user.id)
+    try:
+        await db.users.insert_one(user_doc)
+        await db.settings.insert_one(settings_doc)
+    except DuplicateKeyError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email already registered",
+        )
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to persist user account.",
+        )
+
+    access_token = create_access_token(subject=user_doc["id"])
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": _public_user(user_doc),
     }
 
-async def get_form_data(request: Request):
-    try:
-        content_type = request.headers.get("content-type", "")
-        if "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
-            form = await request.form()
-            username = form.get("username")
-            password = form.get("password")
-            if username and password:
-                class MockForm:
-                    def __init__(self, u, p):
-                        self.username = u
-                        self.password = p
-                return MockForm(username, password)
-    except Exception:
-        pass
-    return None
 
-# Standard OAuth2 route supporting standard form login and JSON payloads
 @router.post("/login", response_model=Token)
-def login(
-    form_data = Depends(get_form_data),
-    json_data: Optional[UserLogin] = None,
-    db: Session = Depends(get_db)
+async def login(
+    request: Request,
+    db: AsyncIOMotorDatabase = Depends(get_database),
 ):
+    content_type = request.headers.get("content-type", "").lower()
     email = None
     password = None
 
-    if form_data:
-        email = form_data.username
-        password = form_data.password
-    elif json_data:
-        email = json_data.email
-        password = json_data.password
-    
+    if "application/x-www-form-urlencoded" in content_type or "multipart/form-data" in content_type:
+        form = await request.form()
+        email = form.get("username") or form.get("email")
+        password = form.get("password")
+    else:
+        try:
+            body = await request.json()
+            parsed = UserLogin.model_validate(body)
+            email = str(parsed.email)
+            password = parsed.password
+        except (ValueError, ValidationError):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Valid email and password required",
+            )
+
     if not email or not password:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Username/email and password required"
+            detail="Username/email and password required",
         )
 
-    user = db.query(User).filter(User.email == email).first()
-    if not user or not verify_password(password, user.password_hash):
+    email_normalized = str(email).strip().lower()
+    try:
+        user = await db.users.find_one({"email": email_normalized})
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Database error during authentication.",
+        )
+
+    if not user or not verify_password(str(password), user.get("password_hash", "")):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password"
+            detail="Incorrect email or password",
         )
 
-    # Update last login timestamp
-    user.last_login = datetime.now(timezone.utc)
-    db.commit()
+    now = utc_now()
+    try:
+        await db.users.update_one(
+            {"id": user["id"]},
+            {"$set": {"last_login": now, "updated_at": now}},
+        )
+        user["last_login"] = now
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to update login timestamp.",
+        )
 
-    access_token = create_access_token(subject=user.id)
+    access_token = create_access_token(subject=user["id"])
     return {
         "access_token": access_token,
         "token_type": "bearer",
-        "user": user
+        "user": _public_user(user),
     }
 
+
 @router.get("/me", response_model=UserResponse)
-def read_current_user(current_user: User = Depends(get_current_user)):
-    return current_user
+async def read_current_user(current_user: Dict[str, Any] = Depends(get_current_user)):
+    return _public_user(current_user)
+
 
 @router.post("/logout")
-def logout():
+async def logout():
     return {"message": "Successfully logged out"}

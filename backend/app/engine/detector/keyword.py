@@ -1,18 +1,19 @@
 import re
-from typing import List, Dict
+from typing import Dict, List
+
+from app.engine.detector.base import BaseDetector
 from app.schemas.enums import DataType
 from app.schemas.raw_detection import RawDetection
-from app.engine.detector.base import BaseDetector
+
 
 class KeywordDetector(BaseDetector):
     def __init__(self):
         # Scan for keywords followed by assignment or helper verb, then the secret value
-        # Pattern captures: group(1) -> keyword, group(2) -> value
         self.pattern = re.compile(
-            r'\b(password|passwd|pwd|passcode|pin|cvv|api[-_]?key|secret[-_]?key|auth[-_]?token|access[-_]?token|bank[-_]?account|account[-_]?number|account[-_]?no|acct[-_]?num)\b'
+            r'\b(password|passwd|pwd|passcode|otp|one[-_]?time[-_]?password|upi[-_]?pin|atm[-_]?pin|mpin|pin|cvv|api[-_]?key|secret[-_]?key|auth[-_]?token|access[-_]?token|token|bank[-_]?account|account[-_]?number|account[-_]?no|acct[-_]?num)\b'
             r'\s*(?:is|set\s+to|has\s+been|[:=])\s*'
             r'["\'`]?([a-zA-Z0-9_\-@#$%^&*()!+={}[\]|\\:;<>,.?/~`]+)["\'`]?',
-            re.IGNORECASE
+            re.IGNORECASE,
         )
 
         # Map keywords to appropriate DataType
@@ -20,8 +21,16 @@ class KeywordDetector(BaseDetector):
             "password": DataType.PASSWORD,
             "passwd": DataType.PASSWORD,
             "pwd": DataType.PASSWORD,
-            "passcode": DataType.PASSWORD,
-            "pin": DataType.PASSWORD,
+            "passcode": DataType.PIN,
+            "pin": DataType.PIN,
+            "upi_pin": DataType.PIN,
+            "upi-pin": DataType.PIN,
+            "atm_pin": DataType.PIN,
+            "atm-pin": DataType.PIN,
+            "mpin": DataType.PIN,
+            "otp": DataType.OTP,
+            "one_time_password": DataType.OTP,
+            "one-time-password": DataType.OTP,
             "cvv": DataType.PASSWORD,
             "api_key": DataType.API_KEY,
             "apikey": DataType.API_KEY,
@@ -33,14 +42,14 @@ class KeywordDetector(BaseDetector):
             "auth-token": DataType.AUTH_TOKEN,
             "access_token": DataType.AUTH_TOKEN,
             "access-token": DataType.AUTH_TOKEN,
-            "bank_account": DataType.BANK_ACCOUNT,
-            "bank-account": DataType.BANK_ACCOUNT,
-            "account_number": DataType.BANK_ACCOUNT,
-            "account-number": DataType.BANK_ACCOUNT,
-            "account_no": DataType.BANK_ACCOUNT,
-            "account-no": DataType.BANK_ACCOUNT,
-            "acct_num": DataType.BANK_ACCOUNT,
-            "acct-num": DataType.BANK_ACCOUNT
+            "bank_account": DataType.ACCOUNT_NUMBER,
+            "bank-account": DataType.ACCOUNT_NUMBER,
+            "account_number": DataType.ACCOUNT_NUMBER,
+            "account-number": DataType.ACCOUNT_NUMBER,
+            "account_no": DataType.ACCOUNT_NUMBER,
+            "account-no": DataType.ACCOUNT_NUMBER,
+            "acct_num": DataType.ACCOUNT_NUMBER,
+            "acct-num": DataType.ACCOUNT_NUMBER,
         }
 
     def detect(self, content: str) -> List[RawDetection]:
@@ -48,29 +57,29 @@ class KeywordDetector(BaseDetector):
         for match in self.pattern.finditer(content):
             keyword = match.group(1).lower()
             val = match.group(2)
-            
-            # Clean up trailing punctuation if the val was not wrapped in quotes
-            # (e.g. "My password is BlueTiger123." -> "BlueTiger123")
+
             match_str = match.group(0)
             if not (match_str.endswith('"') or match_str.endswith("'") or match_str.endswith("`")):
-                val = val.rstrip('.,!?;:')
+                val = val.rstrip(".,!?;:")
 
-            # Determine the start and end of the actual secret value in the content
             start_offset = match.start(2)
             end_offset = start_offset + len(val)
 
-            # Ignore extremely short strings to prevent false positives (e.g. single letters/digits)
-            if len(val) < 4:
-                continue
-
             data_type = self.keyword_to_type.get(keyword, DataType.PASSWORD)
 
-            detections.append(RawDetection(
-                type=data_type,
-                confidence=0.85 if data_type == DataType.PASSWORD else 0.80,
-                start=start_offset,
-                end=end_offset,
-                value=val,
-                detector_name="KeywordDetector"
-            ))
+            # Allow 3-digit CVVs / 4+ digit PINs & OTPs, ignore shorter noise for generic words
+            min_len = 3 if keyword in ("cvv", "pin", "otp", "mpin") else 4
+            if len(val) < min_len:
+                continue
+
+            detections.append(
+                RawDetection(
+                    type=data_type,
+                    confidence=0.90 if data_type in (DataType.OTP, DataType.PIN, DataType.PASSWORD) else 0.82,
+                    start=start_offset,
+                    end=end_offset,
+                    value=val,
+                    detector_name="KeywordDetector",
+                )
+            )
         return detections

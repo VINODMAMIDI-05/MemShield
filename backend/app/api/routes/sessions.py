@@ -1,89 +1,120 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session as DbSession
-from typing import List
-from datetime import datetime, timezone
+from typing import Any, Dict, List
 
-from app.db.session import get_db
-from app.models.models import Session, User, AuditLog
-from app.schemas.db_schemas import SessionCreate, SessionResponse
+from fastapi import APIRouter, Depends, HTTPException, status
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pymongo import DESCENDING
+from pymongo.errors import PyMongoError
+
 from app.api.deps import get_current_user
+from app.db.mongodb import get_database, save_audit_log, serialize_doc, utc_now
+from app.models.documents import SessionDocument
+from app.schemas.db_schemas import SessionCreate, SessionResponse
 
 router = APIRouter()
 
+
 @router.get("", response_model=List[SessionResponse])
-def list_sessions(
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+async def list_sessions(
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    return db.query(Session).filter(Session.user_id == current_user.id).order_by(Session.started_at.desc()).all()
+    try:
+        cursor = db.sessions.find({"user_id": current_user["id"]}).sort("started_at", DESCENDING)
+        docs = await cursor.to_list(length=500)
+        return [serialize_doc(doc) for doc in docs if doc is not None]
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve sessions.",
+        )
+
 
 @router.post("", response_model=SessionResponse, status_code=status.HTTP_201_CREATED)
-def create_session(
+async def create_session(
     session_in: SessionCreate,
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    session = Session(
-        user_id=current_user.id,
+    session_doc = SessionDocument(
+        user_id=current_user["id"],
         source=session_in.source,
         status="CREATED",
-        started_at=datetime.now(timezone.utc)
-    )
-    db.add(session)
-    db.commit()
-    db.refresh(session)
-    return session
+        started_at=utc_now(),
+    ).model_dump()
+
+    try:
+        await db.sessions.insert_one(session_doc)
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create session.",
+        )
+    return serialize_doc(session_doc)
+
 
 @router.get("/{id}", response_model=SessionResponse)
-def get_session(
+async def get_session(
     id: str,
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    session = db.query(Session).filter(Session.id == id, Session.user_id == current_user.id).first()
+    session = await db.sessions.find_one({"id": id, "user_id": current_user["id"]})
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    return session
+    return serialize_doc(session)
+
 
 @router.post("/{id}/start", response_model=SessionResponse)
-def start_session(
+async def start_session(
     id: str,
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    session = db.query(Session).filter(Session.id == id, Session.user_id == current_user.id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    session.status = "ACTIVE"
-    db.commit()
-    db.refresh(session)
-    return session
+    try:
+        result = await db.sessions.update_one(
+            {"id": id, "user_id": current_user["id"]},
+            {"$set": {"status": "ACTIVE"}},
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Session not found")
+        session = await db.sessions.find_one({"id": id, "user_id": current_user["id"]})
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to start session.",
+        )
+    return serialize_doc(session)
+
 
 @router.post("/{id}/stop", response_model=SessionResponse)
-def stop_session(
+async def stop_session(
     id: str,
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
 ):
-    session = db.query(Session).filter(Session.id == id, Session.user_id == current_user.id).first()
-    if not session:
-        raise HTTPException(status_code=404, detail="Session not found")
-    
-    session.status = "COMPLETED"
-    session.ended_at = datetime.now(timezone.utc)
+    now = utc_now()
+    try:
+        result = await db.sessions.update_one(
+            {"id": id, "user_id": current_user["id"]},
+            {"$set": {"status": "COMPLETED", "ended_at": now}},
+        )
+        if result.matched_count == 0:
+            raise HTTPException(status_code=404, detail="Session not found")
 
-    # Perform Secure Cleanup (Section 35)
-    # Delete temporary files, clear temp sensitive data, log cleanup event
-    cleanup_log = AuditLog(
-        user_id=current_user.id,
-        session_id=session.id,
-        event_type="SESSION_CLEANUP",
-        action="CLEANUP",
-        timestamp=datetime.now(timezone.utc),
-        log_metadata={"status": "success", "temporary_files_removed": True}
-    )
-    db.add(cleanup_log)
-    db.commit()
-    db.refresh(session)
-    return session
+        await save_audit_log(
+            db,
+            user_id=current_user["id"],
+            session_id=id,
+            event_type="SESSION_CLEANUP",
+            action="CLEANUP",
+            processing_status="COMPLETED",
+            risk_level="LOW",
+            metadata={"status": "success", "temporary_files_removed": True},
+        )
+        session = await db.sessions.find_one({"id": id, "user_id": current_user["id"]})
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to stop session.",
+        )
+    return serialize_doc(session)
