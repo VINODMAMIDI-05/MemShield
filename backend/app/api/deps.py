@@ -1,16 +1,19 @@
+from typing import Any, Dict
+
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from sqlalchemy.orm import Session
-from app.db.session import get_db
+from motor.motor_asyncio import AsyncIOMotorDatabase
+
 from app.core.security import decode_access_token
-from app.models.models import User
+from app.db.mongodb import get_database, serialize_doc
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
 
-def get_current_user(
-    db: Session = Depends(get_db),
-    token: str = Depends(oauth2_scheme)
-) -> User:
+
+async def get_current_user(
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    token: str = Depends(oauth2_scheme),
+) -> Dict[str, Any]:
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -19,22 +22,24 @@ def get_current_user(
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Authentication token required"
+            detail="Authentication token required",
         )
     user_id = decode_access_token(token)
     if user_id is None:
         raise credentials_exception
-    user = db.query(User).filter(User.id == user_id).first()
+
+    user = await db.users.find_one({"id": user_id})
     if user is None:
         raise credentials_exception
-    return user
+    return serialize_doc(user)
 
-def get_current_admin(
-    current_user: User = Depends(get_current_user)
-) -> User:
-    if current_user.role != "ADMIN":
+
+async def get_current_admin(
+    current_user: Dict[str, Any] = Depends(get_current_user),
+) -> Dict[str, Any]:
+    if current_user.get("role") != "ADMIN":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin permissions required"
+            detail="Admin permissions required",
         )
     return current_user

@@ -1,205 +1,114 @@
-import React, { useState } from 'react';
-import { 
-  ListChecks, 
-  Lock, 
-  Check, 
-  Mail, 
-  Phone, 
-  CreditCard, 
-  Key, 
-  Fingerprint, 
-  MapPin, 
-  ShieldAlert,
-  FileCheck2
-} from 'lucide-react';
-import type { Policy, PolicyAction, DataType } from '../../types';
-import { COMPLIANCE_PRESETS } from '../../data/mockData';
+import React from 'react';
+import { ListChecks, AlertTriangle } from 'lucide-react';
+import type { PolicyAction, PolicyMatrixResponse, PrivacyLevel } from '../../types';
+import { ACADEMIC_DISCLAIMER, DEMO_POLICY_MATRIX } from '../../data/mockData';
 
 interface PoliciesTabProps {
-  policies: Policy[];
-  onTogglePolicy: (policyId: string, enabled: boolean) => void;
-  onActionChange: (policyId: string, action: PolicyAction) => void;
-  onApplyPreset: (presetId: string) => void;
+  policyData: PolicyMatrixResponse | null;
 }
 
-export const PoliciesTab: React.FC<PoliciesTabProps> = ({
-  policies,
-  onTogglePolicy,
-  onActionChange,
-  onApplyPreset
-}) => {
-  const [activePreset, setActivePreset] = useState<string | null>(null);
+const actionClass = (action: PolicyAction) => {
+  switch (action) {
+    case "BLOCK": return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    case "ALLOW": return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+    case "TOKENIZE": return "bg-purple-500/15 text-purple-300 border-purple-500/30";
+    case "ANONYMIZE": return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+    case "PSEUDONYMIZE": return "bg-teal-500/15 text-teal-300 border-teal-500/30";
+    default: return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+  }
+};
 
-  const getPolicyIcon = (dataType: DataType | string) => {
-    switch (dataType) {
-      case "EMAIL": return <Mail className="w-4 h-4 text-sky-400" />;
-      case "PHONE": return <Phone className="w-4 h-4 text-emerald-400" />;
-      case "AADHAAR": case "PAN": case "CREDIT_CARD": return <CreditCard className="w-4 h-4 text-purple-400" />;
-      case "PASSWORD": return <Lock className="w-4 h-4 text-rose-400" />;
-      case "API_KEY": case "AUTH_TOKEN": case "PRIVATE_KEY": return <Key className="w-4 h-4 text-amber-400" />;
-      case "ADDRESS": return <MapPin className="w-4 h-4 text-teal-400" />;
-      case "PERSONAL_IDENTIFIER": return <Fingerprint className="w-4 h-4 text-indigo-400" />;
-      default: return <ShieldAlert className="w-4 h-4 text-slate-400" />;
-    }
-  };
+const levelClass = (level: PrivacyLevel) => {
+  switch (level) {
+    case "PL4": return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    case "PL3": return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+    case "PL2": return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+    default: return "bg-slate-700/40 text-slate-300 border-slate-600/40";
+  }
+};
 
-  const handleApplyPresetClick = (presetId: string) => {
-    setActivePreset(presetId);
-    onApplyPreset(presetId);
-  };
+export const PoliciesTab: React.FC<PoliciesTabProps> = ({ policyData }) => {
+  const rows = policyData?.matrix && policyData.matrix.length > 0 ? policyData.matrix : DEMO_POLICY_MATRIX;
+  const isFallback = !policyData || policyData.source === "DEMO_FALLBACK";
 
   return (
-    <div className="space-y-8 animate-fadeIn">
-      
-      {/* 1-Click Compliance Presets Carousel / Grid */}
-      <div className="bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 rounded-2xl p-6 shadow-xl">
-        <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-5">
-          <div>
-            <h3 className="text-sm font-extrabold uppercase tracking-wider text-white flex items-center gap-2">
-              <FileCheck2 className="w-4 h-4 text-sky-400" />
-              <span>1-Click Compliance & Regulatory Presets</span>
-            </h3>
-            <p className="text-xs text-slate-350 mt-0.5">
-              Instantly adjust your sensitive entity rules to match global security standards.
-            </p>
-          </div>
-          <span className="text-[10px] font-mono text-slate-350 font-bold">Zero-Configuration</span>
-        </div>
+    <div className="space-y-6 animate-fadeIn">
 
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          {COMPLIANCE_PRESETS.map(preset => {
-            const isSelected = activePreset === preset.id;
-            return (
-              <div 
-                key={preset.id}
-                className={`p-5 rounded-xl border transition-all flex flex-col justify-between ${
-                  isSelected 
-                    ? "bg-gradient-to-b from-sky-950/40 to-blue-950/40 border-sky-500 shadow-[0_0_15px_rgba(14,165,233,0.2)]" 
-                    : "bg-[#070A18] border-slate-850 hover:border-slate-700"
-                }`}
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="px-2 py-0.5 rounded-full text-[9px] font-bold uppercase bg-slate-800 text-sky-300 border border-slate-700">
-                      {preset.badge}
-                    </span>
-                    {isSelected && (
-                      <span className="flex items-center gap-1 text-[10px] text-emerald-400 font-bold">
-                        <Check className="w-3 h-3" />
-                        <span>Active</span>
-                      </span>
-                    )}
-                  </div>
-                  <h4 className="text-xs font-bold text-white mt-1">{preset.name}</h4>
-                  <p className="text-[11px] text-slate-350 mt-1.5 leading-relaxed">{preset.description}</p>
-                </div>
-
-                <button
-                  onClick={() => handleApplyPresetClick(preset.id)}
-                  className={`mt-4 w-full py-2 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                    isSelected 
-                      ? "bg-sky-500 text-slate-950 font-black shadow-sm" 
-                      : "bg-slate-800 hover:bg-slate-700 text-white border border-slate-700"
-                  }`}
-                >
-                  {isSelected ? "Preset Enforced" : "Enforce Preset"}
-                </button>
-              </div>
-            );
-          })}
-        </div>
+      <div className="flex items-start gap-2.5 bg-sky-500/10 border border-sky-500/30 rounded-xl px-4 py-3 text-xs text-sky-200">
+        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+        <span>
+          <strong>Academic Demonstration Rules:</strong> {policyData?.disclaimer || ACADEMIC_DISCLAIMER}
+          {isFallback ? " (Backend offline — displaying local copy of matrix.)" : " (Loaded live from FastAPI backend.)"}
+        </span>
       </div>
 
-      {/* Main Granular Policy Rules Table */}
       <div className="bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
         <div className="p-6 border-b border-slate-800 bg-[#070A18] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h3 className="text-sm font-extrabold uppercase tracking-wider text-white flex items-center gap-2">
               <ListChecks className="w-4 h-4 text-sky-400" />
-              <span>Granular Data Entity Interception Rules</span>
+              <span>Destination-Aware Policy Matrix</span>
             </h3>
-            <p className="text-xs text-slate-350 mt-0.5">
-              Specify the exact security action (Mask, Block, or Allow) when parsed entities are detected in prompt streams.
+            <p className="text-xs text-slate-400 mt-0.5">
+              The FastAPI backend is the source of truth for policy enforcement across Bank, AI, and Analytics.
             </p>
           </div>
-
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-mono text-slate-350 bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-800 font-bold">
-              {policies.filter(p => p.enabled).length} of {policies.length} Active
-            </span>
-          </div>
+          <span className="text-[11px] font-mono text-slate-300 bg-slate-900 border border-slate-800 px-3 py-1 rounded-lg">
+            {rows.length} Rules Active
+          </span>
         </div>
 
-        {/* Table Rows */}
-        <div className="divide-y divide-slate-850">
-          {policies.map(p => (
-            <div 
-              key={p.id} 
-              className={`p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
-                p.enabled ? "hover:bg-[#0E132A]/70" : "opacity-50 bg-[#070A14]"
-              }`}
-            >
-              {/* Entity Info */}
-              <div className="flex items-center gap-4">
-                <div className="w-10 h-10 bg-slate-900 border border-slate-800 rounded-xl flex items-center justify-center shrink-0">
-                  {getPolicyIcon(p.data_type)}
-                </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h4 className="text-xs font-extrabold text-white uppercase tracking-tight">
-                      {p.data_type.replace(/_/g, " ")}
-                    </h4>
-                    <span className={`px-2 py-0.2 text-[9px] font-bold rounded-full ${
-                      p.sensitivity === "STRICTLY_CONFIDENTIAL" 
-                        ? "bg-rose-500/10 text-rose-300 border border-rose-500/30" 
-                        : p.sensitivity === "CONFIDENTIAL" 
-                        ? "bg-purple-500/10 text-purple-300 border border-purple-500/30" 
-                        : "bg-sky-500/10 text-sky-300 border border-sky-500/30"
-                    }`}>
-                      {p.sensitivity}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-[#070A18] border-b border-slate-800 text-slate-400 uppercase tracking-wider font-extrabold text-[10px]">
+                <th className="px-6 py-4">Data Type</th>
+                <th className="px-6 py-4">Privacy Level</th>
+                <th className="px-6 py-4 text-center">Bank</th>
+                <th className="px-6 py-4 text-center">AI</th>
+                <th className="px-6 py-4 text-center">Analytics</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800">
+              {rows.map(row => (
+                <tr key={row.data_type} className="hover:bg-[#0E132A] transition-colors">
+                  <td className="px-6 py-4 font-mono font-bold text-white">
+                    {row.data_type.replace(/_/g, " ")}
+                  </td>
+                  <td className="px-6 py-4">
+                    <span className={`px-2.5 py-0.5 rounded-full border font-mono font-bold text-[10px] ${levelClass(row.privacy_level)}`}>
+                      {row.privacy_level}
                     </span>
-                  </div>
-                  <p className="text-[11px] text-slate-350 mt-1 leading-snug">
-                    {p.description || "Parsed using regex heuristics and keyword verb recognition."}
-                  </p>
-                </div>
-              </div>
-
-              {/* Action Selector & Toggle Switch */}
-              <div className="flex items-center gap-5 shrink-0 self-end sm:self-center">
-                
-                {/* Action dropdown */}
-                <select
-                  value={p.action}
-                  disabled={!p.enabled}
-                  onChange={e => onActionChange(p.id, e.target.value as PolicyAction)}
-                  className={`bg-[#070A18] border border-slate-700 px-3.5 py-1.5 rounded-lg text-xs font-bold focus:outline-none transition-all cursor-pointer ${
-                    p.action === "BLOCK" 
-                      ? "text-rose-400 border-rose-500/40" 
-                      : p.action === "MASK" 
-                      ? "text-amber-400 border-amber-500/40" 
-                      : "text-emerald-400 border-emerald-500/40"
-                  }`}
-                >
-                  <option value="BLOCK">BLOCK (Fail-Closed Deny)</option>
-                  <option value="MASK">MASK (Redact / Anonymize)</option>
-                  <option value="ALLOW">ALLOW (Unchanged Pass)</option>
-                </select>
-
-                {/* Enable / Disable Switch */}
-                <label className="relative inline-flex items-center cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    checked={p.enabled}
-                    onChange={e => onTogglePolicy(p.id, e.target.checked)}
-                    className="sr-only peer" 
-                  />
-                  <div className="w-10 h-5.5 bg-slate-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[3px] after:left-[3px] after:bg-white after:border-slate-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-sky-500"></div>
-                </label>
-              </div>
-            </div>
-          ))}
+                  </td>
+                  <td className="px-6 py-4 text-center">
+                    <span className={`px-2.5 py-1 rounded-md border font-black text-[10px] uppercase ${actionClass(row.bank)}`}>
+                      {row.bank}
+                    </span>
+                  </td>
+                  <td className="px-6 py-4 text-center">
+                    <span className={`px-2.5 py-1 rounded-md border font-black text-[10px] uppercase ${actionClass(row.ai)}`}>
+                      {row.ai}
+                    </span>
+                  </td>
+                  <td className="px-6 py-4 text-center">
+                    <span className={`px-2.5 py-1 rounded-md border font-black text-[10px] uppercase ${actionClass(row.analytics)}`}>
+                      {row.analytics}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
+      </div>
+
+      {/* Tokenization Honesty Note */}
+      <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-5 text-xs text-slate-300 space-y-1">
+        <p><strong className="text-white">Protection Operations:</strong> ALLOW, MASK, TOKENIZE, ANONYMIZE, PSEUDONYMIZE, BLOCK.</p>
+        <p className="text-slate-400">
+          Note: <code className="font-mono text-purple-300">TOKENIZE</code> generates opaque non-reversible demo tokens (<code className="font-mono">TOK_ACC_...</code>).
+          Reversible tokenization requires a secure encrypted token vault (planned for MongoDB integration by Dev 1).
+        </p>
       </div>
 
     </div>

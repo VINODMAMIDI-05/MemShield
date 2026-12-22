@@ -1,10 +1,15 @@
-export type DataType = 
+export type DataType =
+  | "GENERAL"
   | "EMAIL"
   | "PHONE"
+  | "ACCOUNT_NUMBER"
+  | "AMOUNT"
+  | "OTP"
+  | "PIN"
+  | "PASSWORD"
   | "AADHAAR"
   | "PAN"
   | "CREDIT_CARD"
-  | "PASSWORD"
   | "API_KEY"
   | "AUTH_TOKEN"
   | "PRIVATE_KEY"
@@ -13,119 +18,155 @@ export type DataType =
   | "BANK_ACCOUNT"
   | "PERSONAL_IDENTIFIER";
 
-export type SensitivityLevel = "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "STRICTLY_CONFIDENTIAL";
+export type PrivacyLevel = "PL1" | "PL2" | "PL3" | "PL4";
 
-export type PolicyAction = "ALLOW" | "MASK" | "BLOCK" | "SYNTHETIC";
+export type Destination = "BANK" | "AI" | "ANALYTICS";
+
+export type PolicyAction =
+  | "ALLOW"
+  | "MASK"
+  | "TOKENIZE"
+  | "ANONYMIZE"
+  | "PSEUDONYMIZE"
+  | "BLOCK";
 
 export type ThemeMode = "cyber" | "indigo" | "emerald" | "light";
 
-export interface User {
-  id: string;
+export interface PrivacyLevelInfo {
+  level: PrivacyLevel;
   name: string;
-  email: string;
-  role: string;
-  organization?: string;
-  created_at?: string;
-  last_login?: string;
-}
-
-export interface Policy {
-  id: string;
-  scope: string;
-  data_type: DataType;
-  sensitivity: SensitivityLevel;
-  action: PolicyAction;
-  enabled: boolean;
-  owner_id?: string;
-  description?: string;
-  custom_pattern?: string;
-  created_at?: string;
-}
-
-export interface Session {
-  id: string;
-  user_id: string;
-  source: string;
-  status: "CREATED" | "ACTIVE" | "COMPLETED" | "BLOCKED";
-  started_at: string;
-  ended_at?: string | null;
-  total_detected: number;
-  total_masked: number;
-  total_blocked: number;
-  ai_model?: string;
-  memory_guard_triggered?: boolean;
-}
-
-export interface DetectionResult {
-  id?: string;
-  type: DataType;
-  sensitivity: SensitivityLevel;
-  confidence: number;
-  risk_score: number;
-  start: number;
-  end: number;
-  value: string;
-  detector_name: string;
-  action: PolicyAction;
-}
-
-export interface SanitizationResponse {
-  session_id: string;
-  safe_content: string;
-  blocked: boolean;
-  safe_for_ai: boolean;
-  detections: DetectionResult[];
-  latency_ms?: number;
-}
-
-export interface AuditLog {
-  id: string;
-  user_id: string;
-  session_id?: string | null;
-  event_type: string;
-  action: PolicyAction | "INITIALIZE" | "STOP" | "UPDATE_POLICY";
-  data_type?: string | null;
-  timestamp: string;
-  metadata?: Record<string, any>;
-  risk_level?: "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
-  ip_address?: string;
-}
-
-export interface DashboardStats {
-  protection_status: "ACTIVE" | "INACTIVE" | "DEGRADED";
-  total_detected: number;
-  total_masked: number;
-  total_blocked: number;
-  active_sessions: number;
-  total_shielded_tokens?: number;
-  memory_leak_preventions?: number;
-  recent_events: AuditLog[];
-}
-
-export interface AIProcessResponse {
-  session_id: string;
-  ai_response: string;
-  shield_status: "PASSED" | "MASKED_FORWARD" | "BLOCKED";
-  detections_count: number;
-  memory_written: boolean;
-  latency_ms: number;
-}
-
-export interface CompliancePreset {
-  id: string;
-  name: string;
-  badge: string;
   description: string;
-  rules: Partial<Record<DataType, PolicyAction>>;
-  standards: string[];
+  examples: string[];
 }
 
-export interface MemoryGuardItem {
-  id: string;
+export interface PolicyMatrixRow {
+  data_type: string;
+  privacy_level: PrivacyLevel;
+  privacy_label: string;
+  bank: PolicyAction;
+  ai: PolicyAction;
+  analytics: PolicyAction;
+}
+
+export interface PolicyMatrixResponse {
+  disclaimer: string;
+  destinations: Destination[];
+  privacy_levels: PrivacyLevelInfo[];
+  matrix: PolicyMatrixRow[];
+  source: "BACKEND" | "DEMO_FALLBACK";
+}
+
+export interface FieldDetection {
+  field_name: string;
+  data_type: string;
+  privacy_level: PrivacyLevel;
+  privacy_label: string;
+  confidence: number;
+  detector: string;
+  preview: string;
+  action?: PolicyAction;
+  routing_status?: string;
+}
+
+export interface WorkflowStage {
+  stage: string;
+  status: string;
+  summary: string;
+}
+
+export interface DestinationResult {
+  destination: Destination;
+  status: string;
+  confirmation: string;
+  fields_received: string[];
+  blocked_fields: string[];
+  payload: Record<string, unknown>;
   timestamp: string;
-  entity_type: DataType;
-  source_context: string;
-  target_ai_memory: string;
-  status: "POISON_PREVENTED" | "PII_STRIPPED" | "EMBEDDING_BLOCKED";
-  risk: "CRITICAL" | "HIGH" | "MEDIUM";
+}
+
+export interface AuditRecord {
+  id: string;
+  request_id: string;
+  field_name: string;
+  data_type: string;
+  privacy_level: PrivacyLevel;
+  destination: Destination;
+  protection_action: PolicyAction;
+  status: string;
+  persistence_mode?: string;
+  timestamp: string;
+}
+
+export interface MiddlewareProcessResponse {
+  request_id: string;
+  destination: Destination;
+  workflow: WorkflowStage[];
+  detected_fields: FieldDetection[];
+  privacy_levels: Record<string, PrivacyLevel>;
+  protection_actions: Record<string, PolicyAction>;
+  protected_output: Record<string, unknown>;
+  destination_response: DestinationResult;
+  blocked_fields: string[];
+  audit_status: string;
+  persistence_mode: string;
+  audit_entries: AuditRecord[];
+  timestamp: string;
+}
+
+export interface DestinationSimulatorInfo {
+  id: Destination;
+  name: string;
+  description: string;
+  mode: string;
+}
+
+export interface DestinationDelivery {
+  request_id: string;
+  destination: Destination;
+  status: string;
+  confirmation: string;
+  fields_received: string[];
+  blocked_fields: string[];
+  payload: Record<string, unknown>;
+  persistence_mode?: string;
+  timestamp: string;
+}
+
+export interface DestinationsPayload {
+  destinations: DestinationSimulatorInfo[];
+  deliveries: Record<string, DestinationDelivery[]>;
+  persistence_mode: string;
+  note: string;
+  source: "BACKEND" | "DEMO_FALLBACK";
+}
+
+export interface DashboardStatsResponse {
+  total_requests: number;
+  total_sensitive_detected: number;
+  total_protected_fields: number;
+  total_blocked_fields: number;
+  bank_requests: number;
+  ai_requests: number;
+  analytics_requests: number;
+  recent_activity: AuditRecord[];
+  persistence_mode: string;
+  note: string;
+  source: "BACKEND" | "DEMO_FALLBACK";
+}
+
+export interface AuditListResponse {
+  records: AuditRecord[];
+  total: number;
+  persistence_mode: string;
+  note: string;
+  source: "BACKEND" | "DEMO_FALLBACK";
+}
+
+export interface HealthStatus {
+  status: string;
+  service: string;
+  engine_status: string;
+  persistence_mode: string;
+  mongodb_status: string;
+  connected: boolean;
 }

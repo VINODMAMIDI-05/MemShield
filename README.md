@@ -250,41 +250,22 @@ MemShield includes a single glowing **Lightbulb (💡) toggle button** in the to
 
 ---
 
-## 8. Database Architecture: Hybrid Relational + MongoDB Atlas Vault
+## 8. Database Architecture: MongoDB-Only (`memshield_upi`)
 
-MemShield utilizes a **Hybrid Storage Architecture**:
-1. **Relational Core (SQLite / PostgreSQL via SQLAlchemy):** Manages user accounts, authentication, session state, and granular policy matrices.
-2. **Document & Vector Vault (MongoDB Atlas via Motor / PyMongo):** High-throughput, tamper-evident storage for cryptographic **Audit Logs (`audit_logs`)** with SHA-256 signatures, and sanitized **AI Vector Memory (`ai_memory`)** chunks.
+MemShield-UPI uses **MongoDB as its single database** via the async **Motor** driver (no SQLite, PostgreSQL, or SQLAlchemy).
 
-```
-┌─────────────────┐       ┌─────────────────┐       ┌─────────────────┐
-│     users       │       │    sessions     │       │    policies     │
-├─────────────────┤       ├─────────────────┤       ├─────────────────┤
-│ id (UUID, PK)   │◀──┐   │ id (UUID, PK)   │◀──┐   │ id (UUID, PK)   │
-│ name            │   └───│ user_id (FK)    │   └───│ owner_id (FK)   │
-│ email (Unique)  │       │ source          │       │ data_type       │
-│ role (ADMIN)    │       │ status          │       │ sensitivity     │
-│ password_hash   │       │ total_detected  │       │ action          │
-│ created_at      │       │ total_masked    │       │ enabled (Bool)  │
-└─────────────────┘       │ total_blocked   │       └─────────────────┘
-                          │ started_at      │
-                          └────────┬────────┘
-                                   │
-             ┌─────────────────────┴─────────────────────┐
-             ▼                                           ▼
-┌─────────────────────────┐                 ┌─────────────────────────┐
-│  MongoDB: audit_logs    │                 │   MongoDB: ai_memory    │
-│  (Atlas Document Vault) │                 │  (Vector Context Store) │
-├─────────────────────────┤                 ├─────────────────────────┤
-│ _id (ObjectId)          │                 │ _id (ObjectId)          │
-│ event_type              │                 │ session_id              │
-│ action (MASK/BLOCK)     │                 │ safe_content            │
-│ sha256_hash             │                 │ memory_status           │
-│ data_type               │                 │ vector_indexed (Bool)   │
-│ timestamp (ISODate)     │                 │ metadata (JSON)         │
-│ metadata (JSON)         │                 │ timestamp (ISODate)     │
-└─────────────────────────┘                 └─────────────────────────┘
-```
+- **Database Name:** `memshield_upi` (configurable via `MONGODB_DB_NAME`)
+- **Connection URI:** `MONGODB_URI` (supports local MongoDB `mongodb://localhost:27017/` or MongoDB Atlas `mongodb+srv://...`)
+- **Collections:**
+  - `users` — user accounts, bcrypt password hashes, roles, timestamps
+  - `settings` — per-user protection configuration
+  - `sessions` — session lifecycle and aggregated detection/mask/block counters
+  - `policy_rules` — policy rules per user (`data_type`, `destination`, `privacy_level`, `action`, `enabled`)
+  - `requests` — request tracking records (`request_id`, `destination`, `processing_status`)
+  - `detection_events` — detected entity metadata (no raw sensitive values)
+  - `audit_logs` — immutable-style audit entries with SHA-256 hash (no raw OTPs, PINs, passwords, or sensitive values)
+  - `sanitized_contents` — sanitized outputs for transcript/summary/report retrieval
+  - `ai_memory` — user-scoped sanitized AI memory records
 
 ---
 
@@ -395,11 +376,12 @@ memshield/
 │       ├── index.html
 │       ├── package.json
 │       └── vite.config.ts
-├── backend/                     # FastAPI + SQLite + SQLAlchemy Backend
+├── backend/                     # FastAPI + MongoDB (Motor) Backend
 │   ├── app/
 │   │   ├── api/routes/          # REST API endpoints (auth, protection, sessions, ai, audit)
 │   │   ├── core/                # JWT security & configuration
-│   │   ├── db/                  # SQLite sessions & Base schemas
+│   │   ├── db/                  # MongoDB async connection, indexes & helpers (mongodb.py)
+│   │   ├── models/              # Pydantic MongoDB document validators (documents.py)
 │   │   ├── engine/              # Core Privacy Protection Engine
 │   │   │   ├── detector/        # Regex & Keyword sensitive entity detectors
 │   │   │   ├── classifier/      # Sensitivity level classifier
@@ -407,7 +389,6 @@ memshield/
 │   │   │   ├── masking/         # Redaction & overlap resolution
 │   │   │   └── pipeline.py      # ProtectionPipeline orchestrator
 │   │   └── tests/               # Pytest automated test suites
-│   ├── memshield.db
 │   └── requirements.txt
 ├── spec.md                      # Comprehensive project specifications (Source of Truth)
 └── README.md                    # Complete project documentation & guide
@@ -420,6 +401,15 @@ memshield/
 ### Prerequisites
 - **Python 3.10+**
 - **Node.js 18+**
+- **MongoDB** (local MongoDB Server on `mongodb://localhost:27017/` or MongoDB Atlas URI)
+
+### 0. Configure Environment Variables
+Copy `.env.example` to `.env` in the repository root and set `MONGODB_URI` (never commit `.env`):
+```env
+MONGODB_URI=mongodb://localhost:27017/
+MONGODB_DB_NAME=memshield_upi
+JWT_SECRET=your-long-random-secret
+```
 
 ### 1. Start the Backend API Engine
 ```bash
@@ -428,7 +418,9 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload --port 8000
 ```
 - API Documentation: [http://localhost:8000/docs](http://localhost:8000/docs)
-- Health Probe: [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
+- Health Probe (verifies live MongoDB ping): [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health)
+  - Returns HTTP `200` with `"database": "healthy"` when MongoDB is connected.
+  - Returns HTTP `503` with `"database": "unhealthy"` when MongoDB is unreachable.
 
 ### 2. Start the Frontend Web Application
 ```bash
@@ -440,9 +432,12 @@ npm run dev
 
 ### 3. Run Automated Test Suites
 ```bash
-# Execute Backend Pytest Test Suite
+# Execute Backend Pytest Test Suite (uses isolated test DB: memshield_upi_test)
 cd backend
 python -m pytest
+
+# Optional: point live MongoDB integration tests to a specific URI
+# PowerShell: $env:TEST_MONGODB_URI="mongodb://localhost:27017/"; python -m pytest
 
 # Verify Frontend Production Build
 cd apps/web

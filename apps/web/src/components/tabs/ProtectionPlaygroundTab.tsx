@@ -1,455 +1,326 @@
 import React, { useState } from 'react';
-import { 
-  Play, 
-  Square, 
-  Copy, 
-  Check, 
-  Sparkles, 
-  ShieldAlert, 
-  ShieldCheck, 
-  BrainCircuit, 
-  Zap, 
-  RefreshCw,
-  Mail,
-  Phone,
-  CreditCard,
+import {
+  Play,
+  RotateCcw,
+  Landmark,
+  Brain,
+  BarChart3,
+  AlertTriangle,
+  ShieldCheck,
   Lock,
-  Key,
-  MapPin,
-  Fingerprint,
-  Cpu,
-  Layers,
-  ArrowRight
+  CheckCircle2,
+  RefreshCw,
 } from 'lucide-react';
-import type { Session, DetectionResult, DataType } from '../../types';
-import { MOCK_TEST_SCENARIOS } from '../../data/mockData';
+import type { Destination, MiddlewareProcessResponse, PolicyAction, PrivacyLevel } from '../../types';
+import { SAMPLE_UPI_PAYLOAD } from '../../data/mockData';
 import { api } from '../../services/api';
 
 interface ProtectionPlaygroundTabProps {
-  token: string | null;
-  activeSession: Session | null;
-  onCreateSession: () => void;
-  onStopSession: (id: string) => void;
-  onRefreshStats: () => void;
+  connected: boolean;
+  onProcessed: () => void;
 }
 
+const DESTINATION_OPTIONS: { id: Destination; label: string; desc: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: "BANK", label: "Bank", desc: "Tokenize account, mask contacts, allow amount", icon: Landmark },
+  { id: "AI", label: "AI", desc: "Mask contacts & account, allow amount", icon: Brain },
+  { id: "ANALYTICS", label: "Analytics", desc: "Anonymize PII & financial fields", icon: BarChart3 },
+];
+
+const levelBadge = (level: PrivacyLevel) => {
+  switch (level) {
+    case "PL4": return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    case "PL3": return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+    case "PL2": return "bg-sky-500/15 text-sky-300 border-sky-500/30";
+    default: return "bg-slate-700/40 text-slate-300 border-slate-600/40";
+  }
+};
+
+const actionBadge = (action?: PolicyAction) => {
+  switch (action) {
+    case "BLOCK": return "bg-rose-500/15 text-rose-300 border-rose-500/30";
+    case "ALLOW": return "bg-emerald-500/15 text-emerald-300 border-emerald-500/30";
+    case "TOKENIZE": return "bg-purple-500/15 text-purple-300 border-purple-500/30";
+    case "ANONYMIZE": return "bg-indigo-500/15 text-indigo-300 border-indigo-500/30";
+    case "PSEUDONYMIZE": return "bg-teal-500/15 text-teal-300 border-teal-500/30";
+    default: return "bg-amber-500/15 text-amber-300 border-amber-500/30";
+  }
+};
+
 export const ProtectionPlaygroundTab: React.FC<ProtectionPlaygroundTabProps> = ({
-  token,
-  activeSession,
-  onCreateSession,
-  onStopSession,
-  onRefreshStats
+  connected,
+  onProcessed,
 }) => {
-  const [mode, setMode] = useState<"sanitize" | "ai_prompt">("sanitize");
-  const [inputText, setInputText] = useState("");
-  const [outputText, setOutputText] = useState("");
-  const [detections, setDetections] = useState<DetectionResult[]>([]);
+  const [jsonInput, setJsonInput] = useState<string>(JSON.stringify(SAMPLE_UPI_PAYLOAD, null, 2));
+  const [destination, setDestination] = useState<Destination>("BANK");
+  const [statusText, setStatusText] = useState<string>("Ready");
   const [loading, setLoading] = useState(false);
-  const [latencyMs, setLatencyMs] = useState<number | null>(null);
-  const [copied, setCopied] = useState(false);
-  
-  // AI Prompt Gateway States
-  const [aiPrompt, setAiPrompt] = useState("");
-  const [aiResponse, setAiResponse] = useState("");
-  const [aiStatus, setAiStatus] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<MiddlewareProcessResponse | null>(null);
 
-  // Load a preset scenario
-  const handleLoadScenario = (scenarioId: string) => {
-    const s = MOCK_TEST_SCENARIOS.find(x => x.id === scenarioId);
-    if (!s) return;
-    if (mode === "sanitize") {
-      setInputText(s.content);
-    } else {
-      setAiPrompt(s.content);
-    }
-  };
+  const handleProtect = async () => {
+    setError(null);
+    setResult(null);
 
-  // Run Raw Text Sanitizer
-  const handleRunSanitizer = async () => {
-    if (!inputText.trim()) return;
-    setLoading(true);
-    setOutputText("");
-    setDetections([]);
-    
+    let parsed: unknown;
     try {
-      const sessionId = activeSession ? activeSession.id : "sess-prod-9021";
-      const res = await api.sanitizeText(token, sessionId, inputText);
-      setOutputText(res.safe_content);
-      setDetections(res.detections);
-      setLatencyMs(res.latency_ms || 11);
-      onRefreshStats();
+      parsed = JSON.parse(jsonInput);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        setError("Input must be a valid JSON object (e.g. { \"user\": { ... } }).");
+        return;
+      }
     } catch {
-      setOutputText("[SANITIZATION ERROR: ENGINE OFFLINE]");
+      setError("Invalid JSON syntax. Please check commas, quotes, and brackets.");
+      return;
+    }
+
+    setLoading(true);
+    setStatusText(`Processing for ${destination}...`);
+    try {
+      const response = await api.protectData(parsed as Record<string, unknown>, destination);
+      setResult(response);
+      setStatusText(`Completed (${response.request_id})`);
+      onProcessed();
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to reach FastAPI backend.";
+      setError(message);
+      setStatusText("Failed");
     } finally {
       setLoading(false);
     }
   };
 
-  // Run AI Gateway Interceptor
-  const handleSendAIPrompt = async () => {
-    if (!aiPrompt.trim()) return;
-    setLoading(true);
-    setAiResponse("");
-    setAiStatus(null);
-    
-    try {
-      const sessionId = activeSession ? activeSession.id : "sess-prod-9021";
-      const res = await api.processAIPrompt(token, sessionId, aiPrompt);
-      setAiResponse(res.ai_response);
-      setAiStatus(res.shield_status);
-      setLatencyMs(res.latency_ms || 42);
-      onRefreshStats();
-    } catch {
-      setAiResponse("Network error communicating with MemShield AI Gateway.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleCopy = () => {
-    if (!outputText) return;
-    navigator.clipboard.writeText(outputText);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  const getPolicyIcon = (dataType: DataType | string) => {
-    switch (dataType) {
-      case "EMAIL": return <Mail className="w-3.5 h-3.5 text-sky-400" />;
-      case "PHONE": return <Phone className="w-3.5 h-3.5 text-emerald-400" />;
-      case "AADHAAR": case "PAN": case "CREDIT_CARD": return <CreditCard className="w-3.5 h-3.5 text-purple-400" />;
-      case "PASSWORD": return <Lock className="w-3.5 h-3.5 text-rose-400" />;
-      case "API_KEY": case "AUTH_TOKEN": case "PRIVATE_KEY": return <Key className="w-3.5 h-3.5 text-amber-400" />;
-      case "ADDRESS": return <MapPin className="w-3.5 h-3.5 text-teal-400" />;
-      case "PERSONAL_IDENTIFIER": return <Fingerprint className="w-3.5 h-3.5 text-indigo-400" />;
-      default: return <ShieldAlert className="w-3.5 h-3.5 text-slate-400" />;
-    }
-  };
-
-  // Render glowing badges for redacted/blocked tokens
-  const renderSanitizedContent = (text: string) => {
-    if (!text) return <span className="text-slate-500 italic">No output processed yet. Input raw text above and click sanitize.</span>;
-    
-    const parts = text.split(/(\[[A-Z_ ]+ (?:REDACTED|BLOCKED)\])/g);
-    return (
-      <div className="leading-relaxed font-mono whitespace-pre-wrap text-xs">
-        {parts.map((part, idx) => {
-          const match = part.match(/^\[([A-Z_ ]+) (REDACTED|BLOCKED)\]$/);
-          if (match) {
-            const [_, type, action] = match;
-            const isBlocked = action === "BLOCKED";
-            return (
-              <span
-                key={idx}
-                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md text-[10px] font-bold font-sans mx-1 cursor-default select-none transition-all ${
-                  isBlocked
-                    ? "bg-rose-500/15 text-rose-300 border border-rose-500/40 shadow-[0_0_10px_rgba(244,63,94,0.2)]"
-                    : "bg-amber-500/15 text-amber-300 border border-amber-500/40 shadow-[0_0_10px_rgba(251,191,36,0.15)]"
-                }`}
-                title={`Security Action: ${action} on ${type}`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${isBlocked ? "bg-rose-400" : "bg-amber-400"}`}></span>
-                {type} {action}
-              </span>
-            );
-          }
-          return <span key={idx} className="text-slate-200">{part}</span>;
-        })}
-      </div>
-    );
+  const handleReset = () => {
+    setJsonInput(JSON.stringify(SAMPLE_UPI_PAYLOAD, null, 2));
+    setDestination("BANK");
+    setResult(null);
+    setError(null);
+    setStatusText("Ready");
   };
 
   return (
     <div className="space-y-6 animate-fadeIn">
-      
-      {/* Session Channel Control Bar */}
-      <div className="bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 p-5 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
-        <div className="flex items-center gap-4">
-          <div className="w-10 h-10 bg-slate-900 border border-slate-700/60 rounded-xl flex items-center justify-center text-sky-400">
-            <Cpu className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-350">Inspection Channel:</span>
-              <span className="text-xs font-mono font-bold text-white">
-                {activeSession ? activeSession.id : "sess-prod-9021 (Default Guard)"}
-              </span>
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
+
+      {!connected && (
+        <div className="flex items-start gap-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3 text-xs text-rose-200">
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+          <span>
+            <strong>Backend Not Connected:</strong> The playground sends real requests to{" "}
+            <code className="font-mono">{api.getBaseUrl()}/api/v1/protection/sanitize</code> and will not display fake mock protection results.
+            Start the FastAPI backend to test live processing.
+          </span>
+        </div>
+      )}
+
+      {/* Input & Controls */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                Dummy JSON Input Editor
+              </h3>
+              <p className="text-xs text-slate-400 mt-0.5">
+                Original input stays strictly in this local editor and is never logged raw. Use dummy data only.
+              </p>
             </div>
-            <p className="text-[11px] text-slate-350 mt-0.5">
-              Sitting between application layer & upstream LLM memory store.
+            <span className="text-[11px] font-mono text-sky-400 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-lg">
+              Status: {statusText}
+            </span>
+          </div>
+
+          <textarea
+            rows={12}
+            value={jsonInput}
+            onChange={e => setJsonInput(e.target.value)}
+            spellCheck={false}
+            className="w-full bg-[#070A18] border border-slate-800 focus:border-sky-500 rounded-xl p-4 text-xs font-mono text-slate-100 leading-relaxed focus:outline-none"
+          />
+
+          {error && (
+            <div className="flex items-start gap-2 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3 text-xs text-rose-200">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+              <span>{error}</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-3 pt-2">
+            <button
+              onClick={handleProtect}
+              disabled={loading}
+              className="px-6 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white rounded-xl text-xs font-bold flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+            >
+              {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
+              <span>{loading ? "Protecting..." : "Protect Data"}</span>
+            </button>
+
+            <button
+              onClick={handleReset}
+              disabled={loading}
+              className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Destination Selector */}
+        <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+          <div>
+            <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+              Select Destination
+            </h3>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Policy decisions are enforced on the FastAPI backend based on the chosen destination.
             </p>
           </div>
-        </div>
 
-        <div className="flex items-center gap-3">
-          {!activeSession ? (
-            <button
-              onClick={onCreateSession}
-              className="px-4 py-2 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-[0_2px_10px_rgba(14,165,233,0.3)] cursor-pointer"
-            >
-              Spawn New Isolated Session
-            </button>
-          ) : (
-            <button
-              onClick={() => onStopSession(activeSession.id)}
-              className="px-4 py-2 bg-rose-600/90 hover:bg-rose-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-            >
-              <Square className="w-3.5 h-3.5" />
-              <span>Seal & Close Session</span>
-            </button>
-          )}
-        </div>
-      </div>
-
-      {/* Preset Quick-Load Test Scenarios */}
-      <div className="bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 p-5 rounded-2xl shadow-xl">
-        <div className="flex items-center justify-between mb-3">
-          <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-350">
-            <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-            <span>Load Quick Threat Test Scenario:</span>
-          </div>
-          <span className="text-[11px] text-slate-350 font-mono">1-Click Benchmark</span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {MOCK_TEST_SCENARIOS.map(sc => (
-            <button
-              key={sc.id}
-              onClick={() => handleLoadScenario(sc.id)}
-              className="p-3 bg-[#070A18] hover:bg-[#0E132A] border border-slate-850 hover:border-sky-500/40 rounded-xl text-left transition-all cursor-pointer group"
-            >
-              <div className="flex items-center justify-between text-[10px] font-bold text-sky-400 uppercase">
-                <span>{sc.category}</span>
-                <ArrowRight className="w-3 h-3 group-hover:translate-x-0.5 transition-transform" />
-              </div>
-              <h5 className="text-xs font-bold text-white mt-1 group-hover:text-sky-300 transition-colors line-clamp-1">
-                {sc.title}
-              </h5>
-              <p className="text-[10px] text-slate-350 mt-1 line-clamp-2 leading-relaxed">
-                {sc.content}
-              </p>
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* Main Dual-Mode Playground Area */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        
-        {/* Left 2 Cols: Interactive Sandbox Form */}
-        <div className="lg:col-span-2 bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-          
-          {/* Mode Switcher Tabs */}
-          <div className="bg-[#070A18] border-b border-slate-800 px-6 py-4 flex gap-6">
-            <button
-              onClick={() => setMode("sanitize")}
-              className={`text-xs font-black uppercase tracking-wider pb-1 transition-all cursor-pointer ${
-                mode === "sanitize" 
-                  ? "text-sky-400 border-b-2 border-sky-400" 
-                  : "text-slate-350 hover:text-slate-200"
-              }`}
-            >
-              1. Raw Stream Sanitization Gate
-            </button>
-
-            <button
-              onClick={() => setMode("ai_prompt")}
-              className={`text-xs font-black uppercase tracking-wider pb-1 transition-all cursor-pointer flex items-center gap-1.5 ${
-                mode === "ai_prompt" 
-                  ? "text-sky-400 border-b-2 border-sky-400" 
-                  : "text-slate-350 hover:text-slate-200"
-              }`}
-            >
-              <BrainCircuit className="w-3.5 h-3.5" />
-              <span>2. AI Prompt & Memory Interceptor</span>
-            </button>
-          </div>
-
-          {/* Mode 1: Raw Text Sanitizer */}
-          {mode === "sanitize" ? (
-            <div className="p-6 space-y-5">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-350">
-                    Unsanitized Input Payload
-                  </label>
-                  <span className="text-[10px] text-slate-350 font-mono">
-                    {inputText.length} characters
-                  </span>
-                </div>
-
-                <textarea
-                  rows={6}
-                  value={inputText}
-                  onChange={e => setInputText(e.target.value)}
-                  placeholder="Paste or write text containing passwords, API keys, Aadhaar numbers, emails, or credit cards, e.g.:
-My email is sarah.connor@skyline.io, phone +1 (555) 349-2020. Database master password is MasterSecret!2026. AWS key is sk-proj-84729104859201948291048572910485."
-                  className="w-full bg-[#070A18] border border-slate-800 focus:border-sky-500/80 p-4 rounded-xl text-xs text-white placeholder-slate-600 focus:outline-none transition-all font-mono leading-relaxed"
-                ></textarea>
-              </div>
-
-              <div className="flex items-center justify-between">
+          <div className="space-y-3">
+            {DESTINATION_OPTIONS.map(opt => {
+              const Icon = opt.icon;
+              const selected = destination === opt.id;
+              return (
                 <button
-                  onClick={handleRunSanitizer}
-                  disabled={loading || !inputText.trim()}
-                  className="px-6 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-[0_2px_12px_rgba(14,165,233,0.3)] disabled:opacity-50 cursor-pointer flex items-center gap-2"
+                  key={opt.id}
+                  onClick={() => setDestination(opt.id)}
+                  className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
+                    selected
+                      ? "bg-sky-500/15 border-sky-500 text-white shadow-[0_0_15px_rgba(14,165,233,0.18)]"
+                      : "bg-[#070A18] border-slate-800 text-slate-300 hover:border-slate-700"
+                  }`}
                 >
-                  {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Play className="w-4 h-4" />}
-                  <span>{loading ? "Sanitizing Stream..." : "Analyze & Sanitize Stream"}</span>
-                </button>
-
-                {latencyMs !== null && (
-                  <div className="text-[11px] font-mono text-emerald-400 flex items-center gap-1">
-                    <Zap className="w-3.5 h-3.5" />
-                    <span>Inspection completed in {latencyMs}ms</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Sanitized Output Preview */}
-              {outputText && (
-                <div className="mt-4 pt-5 border-t border-slate-800 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-350">
-                      Sanitized Output (Safe for Upstream AI)
-                    </label>
-                    <button
-                      onClick={handleCopy}
-                      className="text-[11px] text-slate-400 hover:text-white flex items-center gap-1.5 bg-slate-900 border border-slate-800 px-2.5 py-1 rounded-md transition-all cursor-pointer"
-                    >
-                      {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copied ? "Copied" : "Copy Safe Text"}</span>
-                    </button>
+                    <div className="flex items-center gap-2 font-bold text-xs">
+                      <Icon className={`w-4 h-4 ${selected ? "text-sky-400" : "text-slate-400"}`} />
+                      <span>{opt.label}</span>
+                    </div>
+                    {selected && <CheckCircle2 className="w-4 h-4 text-sky-400" />}
                   </div>
-
-                  <div className="bg-[#070A18] border border-slate-800 p-4 rounded-xl min-h-[90px]">
-                    {renderSanitizedContent(outputText)}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : (
-            /* Mode 2: AI Prompt & Memory Gateway */
-            <div className="p-6 space-y-5">
-              <div>
-                <div className="flex items-center justify-between mb-2">
-                  <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-350">
-                    Prompt to Upstream LLM (OpenAI / Anthropic / Local)
-                  </label>
-                  <span className="text-[10px] text-slate-350 font-mono">
-                    Proxy Target: OpenAI gpt-4o-mini
-                  </span>
-                </div>
-
-                <textarea
-                  rows={6}
-                  value={aiPrompt}
-                  onChange={e => setAiPrompt(e.target.value)}
-                  placeholder="Write a prompt to send to the AI model. Prompts containing strictly blocked items (like passwords or API keys) will be intercepted by MemShield before reaching the LLM."
-                  className="w-full bg-[#070A18] border border-slate-800 focus:border-sky-500/80 p-4 rounded-xl text-xs text-white placeholder-slate-600 focus:outline-none transition-all font-mono leading-relaxed"
-                ></textarea>
-              </div>
-
-              <div className="flex items-center justify-between">
-                <button
-                  onClick={handleSendAIPrompt}
-                  disabled={loading || !aiPrompt.trim()}
-                  className="px-6 py-2.5 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white rounded-xl text-xs font-bold transition-all shadow-[0_2px_12px_rgba(14,165,233,0.3)] disabled:opacity-50 cursor-pointer flex items-center gap-2"
-                >
-                  {loading ? <RefreshCw className="w-4 h-4 animate-spin" /> : <BrainCircuit className="w-4 h-4" />}
-                  <span>{loading ? "Intercepting & Processing..." : "Send Prompt via MemShield Shield"}</span>
+                  <p className="text-[11px] text-slate-400 mt-1">{opt.desc}</p>
                 </button>
-
-                {aiStatus && (
-                  <span className={`px-2.5 py-1 rounded-md text-[10px] font-black uppercase tracking-wider ${
-                    aiStatus === "BLOCKED" 
-                      ? "bg-rose-500/15 text-rose-300 border border-rose-500/30" 
-                      : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                  }`}>
-                    {aiStatus === "BLOCKED" ? "Fail-Closed Intercepted" : "Shielded Pass-through"}
-                  </span>
-                )}
-              </div>
-
-              {/* AI Gateway Response Output */}
-              {aiResponse && (
-                <div className="mt-4 pt-5 border-t border-slate-800 space-y-2.5">
-                  <label className="text-[11px] font-extrabold uppercase tracking-wider text-slate-350">
-                    Upstream LLM & Shield Response
-                  </label>
-
-                  <div className={`p-4 rounded-xl text-xs leading-relaxed border ${
-                    aiStatus === "BLOCKED" 
-                      ? "bg-rose-950/20 border-rose-500/30 text-rose-200 border-l-4 border-l-rose-500" 
-                      : "bg-[#070A18] border-slate-800 text-slate-200 border-l-4 border-l-emerald-500"
-                  }`}>
-                    {aiResponse}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
-
+              );
+            })}
+          </div>
         </div>
+      </div>
 
-        {/* Right Col: Pipeline Diagnostics & Detection Breakdown */}
-        <div className="bg-[#0B0F22]/90 backdrop-blur-md border border-slate-800 rounded-2xl p-6 shadow-xl flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-4">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-white flex items-center gap-2">
-                <Layers className="w-4 h-4 text-sky-400" />
-                <span>Detection Diagnostics</span>
+      {/* Results Display */}
+      {result && (
+        <div className="space-y-6">
+
+          {/* Workflow Steps Summary */}
+          <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-6 shadow-xl">
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-4 border-b border-slate-800 mb-4">
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-white flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                <span>Pipeline Execution ({result.request_id})</span>
               </h3>
-              <span className="text-[10px] font-mono text-slate-350">
-                {detections.length} Entities
+              <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-800 text-sky-300">
+                Audit: {result.audit_status} • {result.persistence_mode}
               </span>
             </div>
 
-            {detections.length === 0 ? (
-              <div className="py-16 text-center text-slate-500 text-xs">
-                <ShieldCheck className="w-8 h-8 mx-auto mb-2 text-slate-600" />
-                <p>No active detections in buffer.</p>
-                <p className="text-[10px] text-slate-600 mt-1">Load a test scenario or enter text to see parsed entities.</p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {detections.map((det, idx) => (
-                  <div 
-                    key={idx} 
-                    className="p-3 bg-[#070A18] border border-slate-850 rounded-xl space-y-1.5 hover:border-slate-700 transition-all"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        {getPolicyIcon(det.type)}
-                        <span className="font-extrabold text-white text-xs">{det.type.replace(/_/g, " ")}</span>
-                      </div>
-                      <span className={`px-2 py-0.5 rounded text-[9px] font-black uppercase ${
-                        det.action === "BLOCK" 
-                          ? "bg-rose-500/15 text-rose-300 border border-rose-500/30" 
-                          : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
-                      }`}>
-                        {det.action}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between text-[10px] text-slate-400 pt-1 border-t border-slate-900 font-mono">
-                      <span>Conf: {Math.round(det.confidence * 100)}%</span>
-                      <span>Risk: {det.sensitivity}</span>
-                      <span>{det.detector_name}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
+            <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2.5">
+              {result.workflow.map(step => (
+                <div key={step.stage} className="p-3 bg-[#070A18] border border-slate-800 rounded-xl">
+                  <div className="text-[10px] font-black uppercase text-sky-400">{step.stage}</div>
+                  <div className="text-[10px] font-mono text-emerald-400 mt-0.5 truncate">{step.status}</div>
+                  <p className="text-[10px] text-slate-400 mt-1 leading-snug">{step.summary}</p>
+                </div>
+              ))}
+            </div>
           </div>
 
-          <div className="mt-6 pt-4 border-t border-slate-800 text-[11px] text-slate-400 space-y-1">
-            <p><strong>Fail-Closed Guarantee:</strong> Any unmapped high-risk credential triggers automatic BLOCK.</p>
+          {/* Detected Fields Table (NO raw PL4 values) */}
+          <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+            <div className="p-5 bg-[#070A18] border-b border-slate-800 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold uppercase tracking-wider text-white">
+                Detected Fields, Privacy Levels & Actions
+              </h3>
+              <span className="text-xs font-mono text-rose-300 bg-rose-500/10 border border-rose-500/30 px-2.5 py-1 rounded-lg">
+                Blocked Fields: {result.blocked_fields.length}
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-[#070A18] border-b border-slate-800 text-slate-400 uppercase text-[10px] font-extrabold">
+                    <th className="px-5 py-3">Field Name</th>
+                    <th className="px-5 py-3">Data Type</th>
+                    <th className="px-5 py-3">Privacy Level</th>
+                    <th className="px-5 py-3">Protection Action</th>
+                    <th className="px-5 py-3">Routing Status</th>
+                    <th className="px-5 py-3">Safe Output Preview</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800">
+                  {result.detected_fields.map(field => (
+                    <tr key={field.field_name} className="hover:bg-[#0E132A]">
+                      <td className="px-5 py-3 font-mono font-bold text-white">{field.field_name}</td>
+                      <td className="px-5 py-3 font-mono text-slate-300">{field.data_type}</td>
+                      <td className="px-5 py-3">
+                        <span className={`px-2 py-0.5 rounded border font-mono font-bold text-[10px] ${levelBadge(field.privacy_level)}`}>
+                          {field.privacy_level}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3">
+                        <span className={`px-2 py-0.5 rounded border font-black text-[10px] ${actionBadge(field.action)}`}>
+                          {field.action}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 font-mono text-[11px] text-slate-300">{field.routing_status}</td>
+                      <td className="px-5 py-3 font-mono text-[11px] text-sky-300">{field.preview}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
+
+          {/* Protected Output vs Destination Simulator Response */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">
+                  Protected Output (Middleware View)
+                </h4>
+                <span className="text-[10px] font-mono text-slate-400">Blocked fields marked, never sent</span>
+              </div>
+              <pre className="bg-[#070A18] border border-slate-800 rounded-xl p-4 text-xs font-mono text-sky-200 overflow-x-auto max-h-72">
+                {JSON.stringify(result.protected_output, null, 2)}
+              </pre>
+            </div>
+
+            <div className="bg-[#0B0F22]/90 border border-slate-800 rounded-2xl p-5 shadow-xl space-y-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">
+                  {result.destination_response.destination} Simulator Response
+                </h4>
+                <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono text-[10px] font-bold">
+                  {result.destination_response.status}
+                </span>
+              </div>
+              <p className="text-xs text-slate-300">{result.destination_response.confirmation}</p>
+              <pre className="bg-[#070A18] border border-slate-800 rounded-xl p-4 text-xs font-mono text-emerald-200 overflow-x-auto max-h-56">
+                {JSON.stringify(result.destination_response.payload, null, 2)}
+              </pre>
+            </div>
+          </div>
+
+          {/* Blocked Fields Callout */}
+          {result.blocked_fields.length > 0 && (
+            <div className="flex items-start gap-2.5 bg-rose-500/10 border border-rose-500/30 rounded-xl px-4 py-3 text-xs text-rose-200">
+              <Lock className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+              <span>
+                <strong>Blocked Fields (NOT sent to {result.destination}):</strong>{" "}
+                <span className="font-mono">{result.blocked_fields.join(", ")}</span>
+              </span>
+            </div>
+          )}
+
         </div>
-
-      </div>
+      )}
 
     </div>
   );

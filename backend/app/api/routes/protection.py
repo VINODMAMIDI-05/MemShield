@@ -1,158 +1,234 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session as DbSession
-from typing import Optional
-from datetime import datetime, timezone
-from pydantic import BaseModel
+from typing import Any, Dict
 
-from app.db.session import get_db
-from app.db.mongodb import save_mongo_audit_log, save_mongo_ai_memory
-from app.models.models import Session, User, Policy, DetectionEvent, SanitizedContent, AuditLog
-from app.schemas.enums import DataType, PolicyAction
-from app.schemas.protection import ProtectionResult
-from app.engine.pipeline import ProtectionPipeline
+from fastapi import APIRouter, Depends, HTTPException, status
+from motor.motor_asyncio import AsyncIOMotorDatabase
+from pydantic import BaseModel
+from pymongo.errors import PyMongoError
+
 from app.api.deps import get_current_user
+from app.db.mongodb import get_database, save_audit_log, save_mongo_ai_memory, utc_now
+from app.engine.orchestrator import MiddlewareOrchestrator
+from app.engine.pipeline import ProtectionPipeline
+from app.models.documents import (
+    DetectionEventDocument,
+    RequestDocument,
+    SanitizedContentDocument,
+)
+from app.repositories.interfaces import (
+    AuditRepository,
+    DestinationLogRepository,
+    RequestRepository,
+)
+from app.repositories.provider import (
+    get_audit_repository,
+    get_destination_log_repository,
+    get_persistence_mode,
+    get_request_repository,
+)
+from app.schemas.enums import DataType, PolicyAction
+from app.schemas.middleware import MiddlewareProcessResponse, SanitizeJSONRequest
+from app.schemas.protection import ProtectionResult
 
 router = APIRouter()
 pipeline = ProtectionPipeline()
+
 
 class SanitizeRequest(BaseModel):
     session_id: str
     content: str
     source: str
+    destination: str = "AI"
 
-@router.post("/sanitize", response_model=ProtectionResult)
-async def sanitize_content(
-    req: SanitizeRequest,
-    db: DbSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+
+@router.post("/sanitize", response_model=MiddlewareProcessResponse)
+async def sanitize_json_payload(
+    req: SanitizeJSONRequest,
+    audit_repo: AuditRepository = Depends(get_audit_repository),
+    request_repo: RequestRepository = Depends(get_request_repository),
+    dest_repo: DestinationLogRepository = Depends(get_destination_log_repository),
 ):
-    # Retrieve and validate session
-    session = db.query(Session).filter(Session.id == req.session_id, Session.user_id == current_user.id).first()
+    """
+    Primary MemShield-UPI middleware endpoint.
+    Executes: DETECT → CLASSIFY → DECIDE → PROTECT → ROUTE → AUDIT.
+    Database-agnostic via Repository interfaces (temporary in-memory until Dev 1 integrates MongoDB).
+    """
+    orchestrator = MiddlewareOrchestrator(
+        audit_repo=audit_repo,
+        request_repo=request_repo,
+        destination_log_repo=dest_repo,
+        persistence_mode=get_persistence_mode(),
+    )
+    try:
+        return await orchestrator.process(data=req.data, destination_raw=req.destination)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(exc),
+        )
+
+
+@router.post("/sanitize-text", response_model=ProtectionResult)
+async def sanitize_text_legacy(
+    req: SanitizeRequest,
+    db: AsyncIOMotorDatabase = Depends(get_database),
+    current_user: Dict[str, Any] = Depends(get_current_user),
+):
+    """
+    Legacy raw-text sanitization endpoint persisted directly via MongoDB (Dev 1 boundary).
+    Retained so Phase 1 MongoDB session flow remains intact.
+    """
+    session = await db.sessions.find_one(
+        {"id": req.session_id, "user_id": current_user["id"]}
+    )
     if not session:
         raise HTTPException(
-            status_code=404,
-            detail="Session not found"
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Session not found",
         )
-    
-    # Load user specific active policies to override defaults
-    db_policies = db.query(Policy).filter(Policy.owner_id == current_user.id, Policy.enabled == True).all()
+
+    destination = req.destination.upper() if req.destination else "AI"
+
+    policy_cursor = db.policy_rules.find(
+        {"owner_id": current_user["id"], "enabled": True}
+    )
+    db_policies = await policy_cursor.to_list(length=500)
     custom_policies = {}
     for p in db_policies:
         try:
-            custom_policies[DataType(p.data_type)] = PolicyAction(p.action)
-        except ValueError:
+            custom_policies[DataType(p["data_type"])] = PolicyAction(p["action"])
+        except (ValueError, KeyError):
             continue
 
-    # Execute protection pipeline
+    request_doc = RequestDocument(
+        user_id=current_user["id"],
+        session_id=session["id"],
+        destination=destination,
+        source=req.source,
+        processing_status="PROCESSING",
+    ).model_dump()
+
+    try:
+        await db.requests.insert_one(request_doc)
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create request record.",
+        )
+
+    request_id = request_doc["request_id"]
+
     result = pipeline.protect(
         content=req.content,
         session_id=req.session_id,
-        actor_id=current_user.id,
+        actor_id=current_user["id"],
         source=req.source,
-        custom_policies=custom_policies
+        destination=destination,
+        custom_policies=custom_policies,
     )
 
-    # If protection fails (fail-closed), raise error
     if not result.safe_for_ai and result.safe_content.startswith("[PROTECTION ERROR"):
+        await db.requests.update_one(
+            {"request_id": request_id},
+            {"$set": {"processing_status": "ERROR", "completed_at": utc_now()}},
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Protection failed"
+            detail="Protection failed",
         )
 
-    # Map detected events & update DB
     detected_count = 0
     masked_count = 0
     blocked_count = 0
+    processing_status = "BLOCKED" if result.blocked else "COMPLETED"
 
-    # Parse through pipeline detections and write them to database (excluding raw values)
-    for det in result.detections:
-        # Create database detection record
-        db_det = DetectionEvent(
-            session_id=session.id,
-            data_type=det.type.value,
-            sensitivity=det.sensitivity.value,
-            confidence=det.confidence,
-            risk_score=0.9 if det.sensitivity.value == "HIGHLY_CONFIDENTIAL" else 0.6,
-            action=det.action.value,
-            source="Pipeline"
+    try:
+        detection_docs = []
+        for det in result.detections:
+            det_doc = DetectionEventDocument(
+                request_id=request_id,
+                user_id=current_user["id"],
+                session_id=session["id"],
+                data_type=det.type.value,
+                sensitivity=det.sensitivity.value,
+                destination=destination,
+                confidence=det.confidence,
+                risk_score=0.9 if det.sensitivity.value == "HIGHLY_CONFIDENTIAL" else 0.6,
+                action=det.action.value,
+                source="Pipeline",
+            ).model_dump()
+            detection_docs.append(det_doc)
+
+            detected_count += 1
+            if det.action == PolicyAction.MASK:
+                masked_count += 1
+                event_type = "SENSITIVE_DATA_MASKED"
+                risk_level = "MEDIUM"
+            elif det.action == PolicyAction.BLOCK:
+                blocked_count += 1
+                event_type = "SENSITIVE_DATA_BLOCKED"
+                risk_level = "CRITICAL"
+            else:
+                event_type = "SENSITIVE_DATA_ALLOWED"
+                risk_level = "LOW"
+
+            await save_audit_log(
+                db,
+                user_id=current_user["id"],
+                session_id=session["id"],
+                request_id=request_id,
+                event_type=event_type,
+                action=det.action.value,
+                data_type=det.type.value,
+                destination=destination,
+                processing_status=processing_status,
+                risk_level=risk_level,
+                metadata={"confidence": det.confidence, "source": req.source},
+            )
+
+        if detection_docs:
+            await db.detection_events.insert_many(detection_docs)
+
+        sanitized_doc = SanitizedContentDocument(
+            request_id=request_id,
+            user_id=current_user["id"],
+            session_id=session["id"],
+            destination=destination,
+            content=result.safe_content,
+            content_type=req.source,
+        ).model_dump()
+        await db.sanitized_contents.insert_one(sanitized_doc)
+
+        await save_mongo_ai_memory(
+            db,
+            user_id=current_user["id"],
+            session_id=session["id"],
+            safe_content=result.safe_content,
+            detections_count=detected_count,
+            memory_status="DE_IDENTIFIED_VECTOR_READY" if result.safe_for_ai else "MEMORY_POISON_BLOCKED",
+            vector_indexed=result.safe_for_ai,
+            metadata={"source": req.source, "risk": result.risk, "destination": destination},
         )
-        db.add(db_det)
-        
-        detected_count += 1
-        if det.action == PolicyAction.MASK:
-            masked_count += 1
-            # Write SQLite audit log
-            audit = AuditLog(
-                user_id=current_user.id,
-                session_id=session.id,
-                event_type="SENSITIVE_DATA_MASKED",
-                action="MASK",
-                data_type=det.type.value,
-                timestamp=datetime.now(timezone.utc),
-                log_metadata={"confidence": det.confidence}
-            )
-            db.add(audit)
 
-            # Persist to MongoDB Atlas Vault
-            await save_mongo_audit_log(
-                event_type="SENSITIVE_DATA_MASKED",
-                action="MASK",
-                data_type=det.type.value,
-                session_id=session.id,
-                user_id=current_user.id,
-                risk_level="MEDIUM",
-                metadata={"confidence": det.confidence, "source": req.source}
-            )
+        await db.requests.update_one(
+            {"request_id": request_id},
+            {"$set": {"processing_status": processing_status, "completed_at": utc_now()}},
+        )
 
-        elif det.action == PolicyAction.BLOCK:
-            blocked_count += 1
-            # Write SQLite audit log
-            audit = AuditLog(
-                user_id=current_user.id,
-                session_id=session.id,
-                event_type="SENSITIVE_DATA_BLOCKED",
-                action="BLOCK",
-                data_type=det.type.value,
-                timestamp=datetime.now(timezone.utc),
-                log_metadata={"confidence": det.confidence}
-            )
-            db.add(audit)
+        update_ops: Dict[str, Any] = {
+            "$inc": {
+                "total_detected": detected_count,
+                "total_masked": masked_count,
+                "total_blocked": blocked_count,
+            }
+        }
+        if session.get("status") == "CREATED":
+            update_ops["$set"] = {"status": "ACTIVE"}
+        await db.sessions.update_one({"id": session["id"], "user_id": current_user["id"]}, update_ops)
 
-            # Persist to MongoDB Atlas Vault
-            await save_mongo_audit_log(
-                event_type="SENSITIVE_DATA_BLOCKED",
-                action="BLOCK",
-                data_type=det.type.value,
-                session_id=session.id,
-                user_id=current_user.id,
-                risk_level="CRITICAL",
-                metadata={"confidence": det.confidence, "source": req.source}
-            )
+    except PyMongoError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to persist protection results to MongoDB.",
+        )
 
-    # Save sanitized content (raw content must NOT be stored in DB)
-    db_sanitized = SanitizedContent(
-        session_id=session.id,
-        content=result.safe_content,
-        content_type=req.source
-    )
-    db.add(db_sanitized)
-
-    # Record safe context in MongoDB AI Memory Collection
-    await save_mongo_ai_memory(
-        session_id=session.id,
-        safe_content=result.safe_content,
-        detections_count=detected_count,
-        memory_status="DE_IDENTIFIED_VECTOR_READY" if result.safe_for_ai else "MEMORY_POISON_BLOCKED",
-        vector_indexed=result.safe_for_ai,
-        metadata={"source": req.source, "risk": result.risk}
-    )
-
-    # Update session counters
-    session.total_detected += detected_count
-    session.total_masked += masked_count
-    session.total_blocked += blocked_count
-    if session.status == "CREATED":
-        session.status = "ACTIVE"
-
-    db.commit()
     return result
